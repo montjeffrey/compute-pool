@@ -843,6 +843,43 @@ func TestBusyThreshold(t *testing.T) {
 	}
 }
 
+func TestIdleAfterPausesWhileOwnerIsActive(t *testing.T) {
+	probe := &fixedProbe{sysinfo.Snapshot{CPUBusyPct: 5, Power: sysinfo.Power{BatteryPct: -1},
+		Input: sysinfo.Input{Known: true, IdleFor: 12 * time.Second}}}
+	h := newHarnessWith(t, 2, allowAll{}, func(c *agent.Config) { c.Probe = probe.get; c.IdleAfter = 5 * time.Minute })
+
+	info, err := h.client.Info(context.Background(), h.host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Accepting || info.Reason != "in use (input 12s ago)" {
+		t.Errorf("info while in use = %+v", info)
+	}
+	if _, _, _, err := h.run(t, context.Background(), helperRequest(t, "echo", nil)); !errors.Is(err, client.ErrBusy) || !strings.Contains(err.Error(), "in use") {
+		t.Errorf("run while in use: err = %v, want ErrBusy mentioning in use", err)
+	}
+
+	probe.snap.Input.IdleFor = 6 * time.Minute // the owner stepped away
+	if res, _, _, err := h.run(t, context.Background(), helperRequest(t, "echo", nil)); err != nil || res.ExitCode != 3 {
+		t.Errorf("run once idle: res=%+v err=%v", res, err)
+	}
+
+	// Input the agent can't see never pauses it.
+	probe.snap.Input = sysinfo.Input{}
+	if info, _ := h.client.Info(context.Background(), h.host); !info.Accepting {
+		t.Errorf("paused with input unknown: %+v", info)
+	}
+}
+
+func TestIdleAfterZeroIgnoresInput(t *testing.T) {
+	probe := &fixedProbe{sysinfo.Snapshot{CPUBusyPct: 5, Power: sysinfo.Power{BatteryPct: -1},
+		Input: sysinfo.Input{Known: true, IdleFor: 0}}}
+	h := newHarnessWith(t, 1, allowAll{}, func(c *agent.Config) { c.Probe = probe.get })
+	if info, _ := h.client.Info(context.Background(), h.host); !info.Accepting {
+		t.Errorf("paused with IdleAfter 0: %+v", info)
+	}
+}
+
 func TestInfoReportsSpecsAndCapacity(t *testing.T) {
 	specs := hwinfo.Specs{CPUModel: "Example CPU", LogicalCPUs: 16, PhysicalCores: 8, MemoryMB: 16384}
 	measured := proto.Capacity{Kernel: "test", Levels: []proto.Level{{Jobs: 1, Rate: 90}, {Jobs: 8, Rate: 600}}}

@@ -100,7 +100,7 @@ Choose the items with exactly one of:
 - Output prints as one block per task; `--keep-order` prints in input order;
   `-v` adds a line per task showing where it ran and how long it took.
 - If a device fails mid-task, the task is retried elsewhere (`--retries 2`).
-  If a device pauses (battery, busy), its tasks go to the others.
+  If a device pauses (battery, busy, in use), its tasks go to the others.
 - Near the end, slow tasks get a **backup copy** on a faster device; the first
   to finish wins and the other is canceled. Turn this off with
   `--speculate=false` for tasks that do more than produce output (send
@@ -184,6 +184,10 @@ Every agent samples its CPU load every 2 seconds and checks its power source.
 It **pauses** (refuses new jobs, with a reason) when:
 
 - the device is **on battery**, unless started with `--lend-on-battery`;
+- the device is **in use**: its keyboard or mouse was touched within the last
+  `--idle-minutes` (default 5; 0 = never), so the device you're sitting at
+  sends new work to the others and stays responsive (where input can be
+  read: see below);
 - CPU use is at or above `--busy-threshold` (default 80%), whether from the
   owner's own work or from jobs already running;
 - free memory is low: an agent keeps a reserve for you (the larger of 1 GB and
@@ -207,10 +211,20 @@ desktop (this device)  windows/amd64  20    17.2  14%   0/10  AC           ready
 laptop                 windows/amd64  16    13.4  16%   0/2   battery 65%  paused: on battery
 ```
 
-Owner activity is judged from total CPU load, not keyboard or mouse input:
-an agent started over SSH or as a service can't see the desktop session's input.
-Jobs already running aren't paused when the CPU gets busy; they keep
-below-normal priority.
+Owner activity is judged from keyboard and mouse input where the agent can
+see it, and from CPU load everywhere:
+
+| Platform | Keyboard and mouse input is read |
+|---|---|
+| Windows | when the agent runs in your own login session, as `pool install`'s startup task does; not over SSH or as a service (session 0) |
+| macOS | always, from the system's input counter (`ioreg`), whichever session the agent runs in |
+| Linux, GNOME | from the compositor over D-Bus (`gdbus`), on Wayland or X11, when the agent starts with your desktop session's environment (from a terminal there, or a systemd user service that starts after you log in) |
+| Linux, other X11 desktops | with [`xprintidle`](https://github.com/g0hl1n/xprintidle) installed |
+| Linux, KDE or another Wayland compositor; headless | not read |
+
+Where input isn't read, only CPU load counts; the agent's log says which
+applies when it starts. Jobs already running aren't paused when you come back
+or the CPU gets busy; they keep below-normal priority.
 
 Memory is guarded harder than CPU, because a device that runs out of it
 starts paging and can stop responding altogether:
@@ -452,7 +466,7 @@ the agents use.
 | Command | Flags |
 |---|---|
 | `pool setup` | Measures this device, recommends agent settings and, once you confirm, installs the agent with them (on Linux and macOS it prints the `pool agent` command instead). `--json` print the recommendation and change nothing · `--yes` apply without asking · `--no-measure` use the saved measurement or the specs · `--measure-time 2s` · `--allow a,b` · `--keep N` threads to keep free for you · `--job-memory 512` MB per job |
-| `pool agent` | `--allow a,b` devices that may submit jobs (this device is always allowed) · `--max-jobs N` (default: half the logical CPUs) · `--lend-on-battery` · `--busy-threshold 80` (0 = never pause) · `--job-memory-limit MB` (default a third of RAM; 0 = none; Windows) · `--cache-mb 2048` · `--job-memory 512` MB to assume each job needs until jobs have been measured · `--port 7470` · `--work-dir` · `--listen` · `--log-file FILE` log to a file instead of stderr · `--hide-console` detach from the console window (the startup task uses it) |
+| `pool agent` | `--allow a,b` devices that may submit jobs (this device is always allowed) · `--max-jobs N` (default: half the logical CPUs) · `--lend-on-battery` · `--busy-threshold 80` (0 = never pause) · `--idle-minutes 5` pause while the keyboard or mouse was used this recently (0 = never; see "How placement works" for where input is read) · `--job-memory-limit MB` (default a third of RAM; 0 = none; Windows) · `--cache-mb 2048` · `--job-memory 512` MB to assume each job needs until jobs have been measured · `--port 7470` · `--work-dir` · `--listen` · `--log-file FILE` log to a file instead of stderr · `--hide-console` detach from the console window (the startup task uses it) |
 | `pool run [--node N] -- cmd args...` | `--node auto` (default) or a device name/IP · `--shell` run via cmd.exe or /bin/sh · `--ship` · `--collect` · `--out pool-out` · `--timeout D` (0 = no limit) · `--env K=V` (repeatable) · `-v` shows where the job went · `--probe-timeout 1s` · `--port 7470` |
 | `pool map (--range A..B \| --items F \| --inputs GLOB) -- cmd {}` | `--ship` · `--collect` · `--out pool-out` · `--nodes a,b` · `--jobs N` · `--retries 2` · `--speculate` · `--keep-order` · `--shell` · `--timeout` · `--env K=V` · `-v` · `--dry-run` predict how the tasks would spread over the devices and run nothing · `--task-time D` with `--dry-run`, how long one task takes alone on this device · `--probe-timeout 1s` · `--port 7470` |
 | `pool nodes` | `--timeout 1s` · `--port 7470` |

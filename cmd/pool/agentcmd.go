@@ -35,6 +35,7 @@ type agentFlags struct {
 	listen        *string
 	lendOnBattery *bool
 	busyThreshold *float64
+	idleMinutes   *float64
 	cacheMB       *int64
 	jobMemory     *int64
 	jobMemLimit   *int64
@@ -53,6 +54,7 @@ func newAgentFlags(name string, stderr io.Writer) (*flag.FlagSet, *agentFlags) {
 		listen:        fs.String("listen", "", "listen address (default: this device's Tailscale IPv4 and --port)"),
 		lendOnBattery: fs.Bool("lend-on-battery", false, "accept jobs while this device runs on battery"),
 		busyThreshold: fs.Float64("busy-threshold", 80, "refuse new jobs while CPU use is at or above this percent (0 = never)"),
+		idleMinutes:   fs.Float64("idle-minutes", 5, "refuse new jobs until this device's keyboard and mouse have been idle this many minutes, so the device you're using sends work elsewhere (0 = never; Windows in your login session, macOS, Linux under GNOME or X11 with xprintidle)"),
 		cacheMB:       fs.Int64("cache-mb", 2048, "disk space for caching shipped files between jobs (0 = no cache)"),
 		jobMemory:     fs.Int64("job-memory", agent.DefaultJobMemoryMB, "memory in MB to assume each job needs until jobs have been measured"),
 		jobMemLimit:   fs.Int64("job-memory-limit", -1, "memory in MB past which a job, with everything it starts, is ended (-1 = a third of this device's memory, 0 = no limit; enforced on Windows)"),
@@ -102,6 +104,7 @@ func cmdAgent(ctx context.Context, args []string, stderr io.Writer) error {
 		logger.Printf("warning: can't tell this agent's jobs from other programs; the busy threshold counts both")
 	}
 	go sampler.Run(ctx, 2*time.Second)
+	idleAfter := time.Duration(max(0, *f.idleMinutes) * float64(time.Minute))
 	memLimitMB := *f.jobMemLimit
 	if memLimitMB < 0 {
 		memLimitMB = 0
@@ -147,6 +150,7 @@ func cmdAgent(ctx context.Context, args []string, stderr io.Writer) error {
 				Probe:            sampler.Snapshot,
 				LendOnBattery:    *f.lendOnBattery,
 				BusyThreshold:    *f.busyThreshold,
+				IdleAfter:        idleAfter,
 				CacheDir:         cacheDir,
 				CacheBytes:       *f.cacheMB << 20,
 				JobMemoryMB:      *f.jobMemory,
@@ -163,6 +167,7 @@ func cmdAgent(ctx context.Context, args []string, stderr io.Writer) error {
 				proto.Version, st.Self.Name, st.SelfLogin, strings.Join(auth.Allowed(), ", "), *f.maxJobs)
 			logger.Printf("policy: lend on battery=%v; refuse new jobs at >= %.0f%% CPU; power now: %s",
 				*f.lendOnBattery, *f.busyThreshold, describePower(pw.HasBattery, pw.OnBattery, pw.BatteryPct))
+			logger.Printf("policy: %s", describeIdlePolicy(idleAfter, sampler.Snapshot().Input))
 			if m := sampler.Snapshot().Memory; m.Known {
 				logger.Printf("memory: %.1f of %.1f GB free; planning %d MB per job until jobs are measured; fewer jobs while other programs use the CPU or memory runs short",
 					float64(m.FreeMB)/1024, float64(m.TotalMB)/1024, *f.jobMemory)
@@ -200,6 +205,19 @@ func cmdAgent(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 		logger.Printf("listener stopped (%v); binding again", err)
 		sleepCtx(ctx, 2*time.Second)
+	}
+}
+
+// describeIdlePolicy says, for the agent's log, whether keyboard and mouse
+// use pauses it, and warns when it was asked to but can't see input.
+func describeIdlePolicy(idleAfter time.Duration, in sysinfo.Input) string {
+	switch {
+	case idleAfter <= 0:
+		return "keyboard and mouse use doesn't pause this device"
+	case !in.Known:
+		return fmt.Sprintf("warning: can't see keyboard or mouse input here (another platform, or not in your desktop session), so --idle-minutes %g has no effect", idleAfter.Minutes())
+	default:
+		return fmt.Sprintf("refuse new jobs until keyboard and mouse have been idle %s", idleAfter)
 	}
 }
 
