@@ -83,12 +83,15 @@ func (c *fileCache) put(hash string, data []byte) error {
 	if c.verify(hash) {
 		return nil
 	}
+	release := blockForks() // the entry may become a job's program
 	tmp, err := os.CreateTemp(c.dir, "incoming-")
 	if err != nil {
+		release()
 		return err
 	}
 	_, werr := tmp.Write(data)
 	cerr := tmp.Close()
+	release()
 	if werr != nil || cerr != nil {
 		os.Remove(tmp.Name())
 		return fmt.Errorf("write cache entry: %v %v", werr, cerr)
@@ -162,6 +165,7 @@ func (c *fileCache) copyTo(hash, dst string) error {
 		return fmt.Errorf("cached file %s: %w", hash[:12], err)
 	}
 	defer src.Close()
+	defer blockForks()() // a shell job may run the copy
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o700)
 	if err != nil {
 		return err
