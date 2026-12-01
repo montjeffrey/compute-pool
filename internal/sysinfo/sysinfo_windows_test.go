@@ -9,6 +9,20 @@ import (
 	"time"
 )
 
+func TestReadInputIdle(t *testing.T) {
+	d, err := readInputIdle()
+	if err == errUnsupported {
+		t.Skip("session 0 (a service or SSH): no desktop input to read")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d < 0 || d > 50*24*time.Hour { // ticks wrap every 49.7 days
+		t.Errorf("idle = %v, out of range", d)
+	}
+	t.Logf("last input %v ago", d)
+}
+
 // TestHelperSpin is not a real test: TestJobCPUTimes runs this test binary
 // as a CPU-bound child.
 func TestHelperSpin(t *testing.T) {

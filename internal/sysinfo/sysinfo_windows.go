@@ -5,6 +5,7 @@ package sysinfo
 import (
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -19,7 +20,40 @@ var (
 	procAssignProcessToJobObject  = kernel32.NewProc("AssignProcessToJobObject")
 	procTerminateJobObject        = kernel32.NewProc("TerminateJobObject")
 	procGlobalMemoryStatusEx      = kernel32.NewProc("GlobalMemoryStatusEx")
+	procGetTickCount              = kernel32.NewProc("GetTickCount")
+	procProcessIdToSessionId      = kernel32.NewProc("ProcessIdToSessionId")
+
+	user32               = syscall.NewLazyDLL("user32.dll")
+	procGetLastInputInfo = user32.NewProc("GetLastInputInfo")
 )
+
+// lastInputInfo mirrors LASTINPUTINFO.
+type lastInputInfo struct {
+	Size uint32
+	Time uint32 // GetTickCount at the last input
+}
+
+// readInputIdle returns the time since the last keyboard or mouse input in
+// this process's session. Session 0, where services and OpenSSH sessions
+// run, has no desktop input of its own, so there it reports unsupported
+// rather than a device that looks idle forever.
+func readInputIdle() (time.Duration, error) {
+	var session uint32
+	if r, _, err := procProcessIdToSessionId.Call(uintptr(syscall.Getpid()), uintptr(unsafe.Pointer(&session))); r == 0 {
+		return 0, err
+	}
+	if session == 0 {
+		return 0, errUnsupported
+	}
+	li := lastInputInfo{Size: uint32(unsafe.Sizeof(lastInputInfo{}))}
+	if r, _, err := procGetLastInputInfo.Call(uintptr(unsafe.Pointer(&li))); r == 0 {
+		return 0, err
+	}
+	now, _, _ := procGetTickCount.Call()
+	// Both are 32-bit millisecond ticks; unsigned subtraction stays right
+	// when the counter wraps (every 49.7 days).
+	return time.Duration(uint32(now)-li.Time) * time.Millisecond, nil
+}
 
 // jobBasicAccounting mirrors JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.
 type jobBasicAccounting struct {

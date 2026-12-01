@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 func TestBusyPct(t *testing.T) {
@@ -148,6 +149,98 @@ func TestSamplerPowerErrorMeansUnknown(t *testing.T) {
 	snap := s.Snapshot()
 	if snap.CPUBusyPct != -1 || snap.Power.Known || snap.Power.OnBattery || snap.Power.BatteryPct != -1 {
 		t.Errorf("snapshot = %+v", snap)
+	}
+}
+
+func TestSamplerReportsInputIdle(t *testing.T) {
+	idle, err := 90*time.Second, error(nil)
+	s := &Sampler{
+		busy:      -1,
+		readCPU:   func() (cpuTimes, error) { return cpuTimes{}, errUnsupported },
+		readPower: func() (Power, error) { return Power{}, nil },
+		readInput: func() (time.Duration, error) { return idle, err },
+	}
+	s.sample()
+	if in := s.Snapshot().Input; !in.Known || in.IdleFor != 90*time.Second {
+		t.Errorf("input = %+v, want known, idle 90s", in)
+	}
+	err = errors.New("no session")
+	s.sample()
+	if in := s.Snapshot().Input; in.Known {
+		t.Errorf("input after a failed read = %+v, want unknown", in)
+	}
+	s.readInput = nil
+	s.sample()
+	if in := s.Snapshot().Input; in.Known {
+		t.Errorf("input without a reader = %+v, want unknown", in)
+	}
+}
+
+func TestParseIoregIdle(t *testing.T) {
+	out := "+-o IOHIDSystem  <class IOHIDSystem, id 0x100000477, registered, matched, active, busy 0 (0 ms), retain 22>\n" +
+		"    {\n      \"HIDIdleTime\" = 12500000000\n    }\n"
+	if d, err := parseIoregIdle(out); err != nil || d != 12500*time.Millisecond {
+		t.Errorf("parseIoregIdle = %v, %v; want 12.5s", d, err)
+	}
+	for _, bad := range []string{"", "+-o IOHIDSystem\n {}\n", `"HIDIdleTime" = soon`, `"HIDIdleTime" = -5`} {
+		if d, err := parseIoregIdle(bad); err == nil {
+			t.Errorf("parseIoregIdle(%q) = %v, want an error", bad, d)
+		}
+	}
+}
+
+func TestParseMutterIdle(t *testing.T) {
+	if d, err := parseMutterIdle("(uint64 15000,)\n"); err != nil || d != 15*time.Second {
+		t.Errorf("parseMutterIdle = %v, %v; want 15s", d, err)
+	}
+	for _, bad := range []string{"", "()", "(uint64 x,)", "Error: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown"} {
+		if d, err := parseMutterIdle(bad); err == nil {
+			t.Errorf("parseMutterIdle(%q) = %v, want an error", bad, d)
+		}
+	}
+}
+
+func TestParseXprintidle(t *testing.T) {
+	if d, err := parseXprintidle("4200\n"); err != nil || d != 4200*time.Millisecond {
+		t.Errorf("parseXprintidle = %v, %v; want 4.2s", d, err)
+	}
+	for _, bad := range []string{"", "couldn't open display", "-1"} {
+		if d, err := parseXprintidle(bad); err == nil {
+			t.Errorf("parseXprintidle(%q) = %v, want an error", bad, d)
+		}
+	}
+}
+
+func TestLinuxInputSource(t *testing.T) {
+	has := func(names ...string) func(string) bool {
+		return func(n string) bool {
+			for _, m := range names {
+				if n == m {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	tests := []struct {
+		env    map[string]string
+		onPath func(string) bool
+		want   inputSource
+	}{
+		{map[string]string{}, has("gdbus", "xprintidle"), inputNone}, // headless
+		{map[string]string{"WAYLAND_DISPLAY": "wayland-0", "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}, has("gdbus"), inputMutter},
+		{map[string]string{"WAYLAND_DISPLAY": "wayland-0", "XDG_CURRENT_DESKTOP": "GNOME"}, has(), inputNone}, // no gdbus
+		{map[string]string{"DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "XFCE"}, has("xprintidle"), inputXprintidle},
+		{map[string]string{"DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "XFCE"}, has("gdbus"), inputNone},
+		// Under Wayland an X11 tool sees only XWayland apps' input.
+		{map[string]string{"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "KDE"}, has("gdbus", "xprintidle"), inputNone},
+		{map[string]string{"XDG_SESSION_TYPE": "wayland", "DISPLAY": ":0"}, has("xprintidle"), inputNone},
+	}
+	for _, tt := range tests {
+		got := linuxInputSource(func(k string) string { return tt.env[k] }, tt.onPath)
+		if got != tt.want {
+			t.Errorf("linuxInputSource(%v) = %v, want %v", tt.env, got, tt.want)
+		}
 	}
 }
 

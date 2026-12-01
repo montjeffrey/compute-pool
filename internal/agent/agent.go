@@ -46,6 +46,11 @@ type Config struct {
 	// don't count when the Probe can tell them apart (Snapshot.OwnBusyPct);
 	// otherwise all CPU use does. Zero disables the check.
 	BusyThreshold float64
+	// IdleAfter refuses new jobs until the device's keyboard and mouse have
+	// been untouched this long, so the device the owner is using sends work
+	// to the others. Zero disables the check, and so does input the Probe
+	// can't see (Snapshot.Input.Known false). Running jobs keep going.
+	IdleAfter time.Duration
 	// JobMemoryMB is the memory each job is assumed to need until the agent
 	// has measured finished jobs (default DefaultJobMemoryMB).
 	JobMemoryMB int64
@@ -397,6 +402,9 @@ func (a *Agent) snapshot() sysinfo.Snapshot {
 func (a *Agent) refusal(s sysinfo.Snapshot) string {
 	if s.Power.OnBattery && !a.cfg.LendOnBattery {
 		return "on battery"
+	}
+	if in := s.Input; a.cfg.IdleAfter > 0 && in.Known && in.IdleFor < a.cfg.IdleAfter {
+		return fmt.Sprintf("in use (input %s ago)", in.IdleFor.Round(time.Second))
 	}
 	// Only other programs count: the agent's own jobs are expected to use
 	// the CPU, and counting them would make it refuse work whenever it lends
