@@ -1,8 +1,6 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
   # Weekly, so a new advisory against the pinned toolchain or a dependency
   # turns govulncheck red even when nothing else changes.
