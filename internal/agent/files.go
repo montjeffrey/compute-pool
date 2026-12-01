@@ -9,9 +9,23 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/montjeffrey/compute-pool/internal/proto"
 )
+
+// blockForks keeps this process from starting new processes until the
+// returned function is called. Hold it from opening a file for writing until
+// closing it when the file may be run: a process started meanwhile (another
+// job's, on another goroutine) inherits the open descriptor and holds it
+// until its own exec, and Linux refuses to run a file that any process holds
+// open for writing (ETXTBSY), so a job could fail to start its own program.
+// Go starts processes holding syscall.ForkLock for writing; this holds it for
+// reading.
+func blockForks() (release func()) {
+	syscall.ForkLock.RLock()
+	return syscall.ForkLock.RUnlock
+}
 
 var errCollectTooBig = fmt.Errorf("collected files exceed %d MiB", proto.MaxCollectBytes>>20)
 
@@ -86,6 +100,7 @@ func writeInputs(dir string, files []proto.InputFile, cache *fileCache, program 
 // writeNew creates dst, which must not exist yet, so it can never write
 // through a link into another file.
 func writeNew(dst string, data []byte) error {
+	defer blockForks()()
 	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o700)
 	if err != nil {
 		return err

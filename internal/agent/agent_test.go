@@ -513,8 +513,15 @@ func TestChangedCachedProgramIsResent(t *testing.T) {
 	}
 	check("first run")
 	// Jobs run a link to the cache entry, so a changed entry must be caught
-	// before the next job runs it.
+	// before the next job runs it. The entry is replaced rather than written
+	// in place: Linux can refuse to open a program for writing (ETXTBSY) for
+	// a while after its process has been reaped (tens of milliseconds on
+	// WSL2's 6.18 kernel). The cache reads the entry by name, so either
+	// change looks the same to it.
 	entry := filepath.Join(h.cacheDir, sha(data))
+	if err := os.Remove(entry); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(entry, []byte("not the program"), 0o700); err != nil {
 		t.Fatal(err)
 	}
