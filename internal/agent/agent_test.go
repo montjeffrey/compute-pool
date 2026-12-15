@@ -852,7 +852,7 @@ func TestIdleAfterPausesWhileOwnerIsActive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Accepting || info.Reason != "in use (input 12s ago)" {
+	if info.Accepting || info.Reason != "in use" {
 		t.Errorf("info while in use = %+v", info)
 	}
 	if _, _, _, err := h.run(t, context.Background(), helperRequest(t, "echo", nil)); !errors.Is(err, client.ErrBusy) || !strings.Contains(err.Error(), "in use") {

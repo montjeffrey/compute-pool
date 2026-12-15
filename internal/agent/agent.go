@@ -403,8 +403,11 @@ func (a *Agent) refusal(s sysinfo.Snapshot) string {
 	if s.Power.OnBattery && !a.cfg.LendOnBattery {
 		return "on battery"
 	}
+	// The reason says only that the device is in use, not how recently:
+	// anyone allowed to read status could otherwise log when its owner was
+	// at the keyboard.
 	if in := s.Input; a.cfg.IdleAfter > 0 && in.Known && in.IdleFor < a.cfg.IdleAfter {
-		return fmt.Sprintf("in use (input %s ago)", in.IdleFor.Round(time.Second))
+		return "in use"
 	}
 	// Only other programs count: the agent's own jobs are expected to use
 	// the CPU, and counting them would make it refuse work whenever it lends

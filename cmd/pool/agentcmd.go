@@ -103,8 +103,12 @@ func cmdAgent(ctx context.Context, args []string, stderr io.Writer) error {
 	} else {
 		logger.Printf("warning: can't tell this agent's jobs from other programs; the busy threshold counts both")
 	}
-	go sampler.Run(ctx, 2*time.Second)
 	idleAfter := time.Duration(max(0, *f.idleMinutes) * float64(time.Minute))
+	if idleAfter > 0 {
+		// Only then: on macOS and Linux each reading runs a helper program.
+		sampler.EnableInput()
+	}
+	go sampler.Run(ctx, 2*time.Second)
 	memLimitMB := *f.jobMemLimit
 	if memLimitMB < 0 {
 		memLimitMB = 0

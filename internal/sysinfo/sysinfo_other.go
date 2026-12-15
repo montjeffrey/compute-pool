@@ -24,7 +24,8 @@ func readInputIdle() (time.Duration, error) {
 	if runtime.GOOS != "darwin" {
 		return 0, errUnsupported
 	}
-	out, err := commandOutput("ioreg", "-c", "IOHIDSystem", "-r", "-d", "1", "-k", "HIDIdleTime")
+	// A fixed path, not PATH: see systemDirs.
+	out, err := commandOutput("/usr/sbin/ioreg", "-c", "IOHIDSystem", "-r", "-d", "1", "-k", "HIDIdleTime")
 	if err != nil {
 		return 0, err
 	}

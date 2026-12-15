@@ -1,6 +1,7 @@
 package sysinfo
 
 import (
+	"context"
 	"errors"
 	"math"
 	"os"
@@ -160,19 +161,51 @@ func TestSamplerReportsInputIdle(t *testing.T) {
 		readPower: func() (Power, error) { return Power{}, nil },
 		readInput: func() (time.Duration, error) { return idle, err },
 	}
-	s.sample()
+	s.sampleInput()
 	if in := s.Snapshot().Input; !in.Known || in.IdleFor != 90*time.Second {
 		t.Errorf("input = %+v, want known, idle 90s", in)
 	}
 	err = errors.New("no session")
-	s.sample()
+	s.sampleInput()
 	if in := s.Snapshot().Input; in.Known {
 		t.Errorf("input after a failed read = %+v, want unknown", in)
 	}
 	s.readInput = nil
-	s.sample()
+	s.sampleInput()
 	if in := s.Snapshot().Input; in.Known {
 		t.Errorf("input without a reader = %+v, want unknown", in)
+	}
+}
+
+func TestSlowInputReadDoesNotDelayMemory(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	s := &Sampler{
+		busy:      -1,
+		readCPU:   func() (cpuTimes, error) { return cpuTimes{}, errUnsupported },
+		readPower: func() (Power, error) { return Power{}, nil },
+		readMem:   func() (Memory, error) { return Memory{Known: true, TotalMB: 8192, FreeMB: 300}, nil },
+		readInput: func() (time.Duration, error) { <-release; return 0, nil }, // a hung helper
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.Run(ctx, 5*time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for s.Snapshot().Memory.FreeMB != 300 {
+		if time.Now().After(deadline) {
+			t.Fatal("memory reading held back by a stuck input read")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if s.Snapshot().Input.Known {
+		t.Error("input known before any read finished")
+	}
+}
+
+func TestNewSamplerLeavesInputOff(t *testing.T) {
+	s := NewSampler()
+	if s.readInput != nil || s.Snapshot().Input.Known {
+		t.Error("NewSampler reads input without EnableInput")
 	}
 }
 

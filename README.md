@@ -219,7 +219,7 @@ see it, and from CPU load everywhere:
 | Windows | when the agent runs in your own login session, as `pool install`'s startup task does; not over SSH or as a service (session 0) |
 | macOS | always, from the system's input counter (`ioreg`), whichever session the agent runs in |
 | Linux, GNOME | from the compositor over D-Bus (`gdbus`), on Wayland or X11, when the agent starts with your desktop session's environment (from a terminal there, or a systemd user service that starts after you log in) |
-| Linux, other X11 desktops | with [`xprintidle`](https://github.com/g0hl1n/xprintidle) installed |
+| Linux, other X11 desktops | with [`xprintidle`](https://github.com/g0hl1n/xprintidle) installed in `/usr/bin` or `/bin` |
 | Linux, KDE or another Wayland compositor; headless | not read |
 
 Where input isn't read, only CPU load counts; the agent's log says which

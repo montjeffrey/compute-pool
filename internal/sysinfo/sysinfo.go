@@ -90,7 +90,8 @@ type Sampler struct {
 	readPower func() (Power, error)
 	readMem   func() (Memory, error) // nil: memory is unknown
 	// readInput reports the time since the last keyboard or mouse input; nil
-	// if unknown.
+	// until EnableInput, so nothing that only needs CPU, power or memory
+	// readings starts input helpers.
 	readInput func() (time.Duration, error)
 	// readOwn reports the CPU time used by this process and its
 	// descendants, in the same units as readCPU's totals; nil if unknown.
@@ -112,7 +113,7 @@ type Sampler struct {
 
 // NewSampler returns a Sampler for this platform. Call Run to start it.
 func NewSampler() *Sampler {
-	s := &Sampler{readCPU: readCPUTimes, readPower: readPower, readMem: readMemory, readInput: readInputIdle, busy: -1}
+	s := &Sampler{readCPU: readCPUTimes, readPower: readPower, readMem: readMemory, busy: -1}
 	s.sample()
 	return s
 }
@@ -126,8 +127,32 @@ func (s *Sampler) SetOwnReader(read func() (uint64, error)) {
 	s.readOwn, s.haveOwn, s.ownKnown = read, false, false
 }
 
-// Run samples every interval until ctx ends.
+// EnableInput makes the sampler read how long the keyboard and mouse have
+// been idle (see Snapshot.Input), taking a first reading now. Call it before
+// Run, and only when that is used: on macOS and Linux each reading runs a
+// helper program.
+func (s *Sampler) EnableInput() {
+	s.mu.Lock()
+	s.readInput = readInputIdle
+	s.mu.Unlock()
+	s.sampleInput()
+}
+
+// Run samples every interval until ctx ends. Input, if enabled, is read on
+// a schedule of its own, so a slow helper program never holds back the CPU,
+// power and memory readings that admission and the memory guard rely on.
 func (s *Sampler) Run(ctx context.Context, interval time.Duration) {
+	s.mu.Lock()
+	input := s.readInput != nil
+	s.mu.Unlock()
+	if input {
+		go every(ctx, interval, s.sampleInput)
+	}
+	every(ctx, interval, s.sample)
+}
+
+// every calls f each interval until ctx ends.
+func every(ctx context.Context, interval time.Duration, f func()) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -135,9 +160,26 @@ func (s *Sampler) Run(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.sample()
+			f()
 		}
 	}
+}
+
+// sampleInput takes one keyboard and mouse reading. A failed one leaves
+// input unknown, which never pauses the agent.
+func (s *Sampler) sampleInput() {
+	s.mu.Lock()
+	read := s.readInput
+	s.mu.Unlock()
+	var input Input
+	if read != nil {
+		if d, err := read(); err == nil {
+			input = Input{Known: true, IdleFor: d}
+		}
+	}
+	s.mu.Lock()
+	s.input = input
+	s.mu.Unlock()
 }
 
 // Snapshot returns the latest measurement.
@@ -178,12 +220,6 @@ func (s *Sampler) sample() {
 			mem = m
 		}
 	}
-	var input Input
-	if s.readInput != nil {
-		if d, err := s.readInput(); err == nil {
-			input = Input{Known: true, IdleFor: d}
-		}
-	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -213,7 +249,6 @@ func (s *Sampler) sample() {
 	// Memory isn't smoothed: running out of it is what matters, and the
 	// latest reading is the best guess at what's left.
 	s.mem = mem
-	s.input = input
 }
 
 var errUnsupported = errors.New("not supported on this platform")
