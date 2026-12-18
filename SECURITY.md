@@ -140,9 +140,11 @@ key, so keep that account for signing only.
   write, and that other account can then run code as the agent's account.
   Install from a shell that is logged on as the account the agent should run
   as, and check the path `pool install` prints.
-- **On Windows, `pool install` from a non-elevated shell runs the agent at
-  logon, in your desktop session**, so jobs run there too. From an elevated
-  shell it runs at startup, outside any desktop session.
+- **On Windows, `pool install` runs the agent at logon, in your desktop
+  session**, so jobs run there too, whenever the keyboard and mouse pause is on
+  (`--idle-minutes`, the default) or the shell is not elevated. Only from an
+  elevated shell with `--idle-minutes 0` does it run at startup, outside any
+  desktop session.
 - **Cached files are not all re-checked when reused.** Every cached file is
   verified against its SHA-256 when stored. When it is reused, only a shipped
   file that a non-shell job runs directly (its first argument) is re-hashed.

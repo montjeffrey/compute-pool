@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -32,6 +33,15 @@ type Memory struct {
 	FreeMB int64
 }
 
+// Input describes how recently someone used this device's keyboard or mouse.
+type Input struct {
+	// Known is false where input can't be seen: on platforms without
+	// support, and when the agent isn't in the owner's desktop session (over
+	// SSH or as a service).
+	Known   bool
+	IdleFor time.Duration // since the last keyboard or mouse input
+}
+
 // Snapshot is the latest measurement.
 type Snapshot struct {
 	// CPUBusyPct is system-wide CPU use (0-100) over recent samples, or -1
@@ -42,6 +52,7 @@ type Snapshot struct {
 	OwnBusyPct float64
 	Power      Power
 	Memory     Memory
+	Input      Input
 }
 
 // OtherBusyPct is CPU use by everything except this process and its
@@ -78,6 +89,10 @@ type Sampler struct {
 	readCPU   func() (cpuTimes, error)
 	readPower func() (Power, error)
 	readMem   func() (Memory, error) // nil: memory is unknown
+	// readInput reports the time since the last keyboard or mouse input; nil
+	// until EnableInput, so nothing that only needs CPU, power or memory
+	// readings starts input helpers.
+	readInput func() (time.Duration, error)
 	// readOwn reports the CPU time used by this process and its
 	// descendants, in the same units as readCPU's totals; nil if unknown.
 	readOwn func() (uint64, error)
@@ -88,6 +103,7 @@ type Sampler struct {
 	busy     float64
 	power    Power
 	mem      Memory
+	input    Input
 
 	prevOwn  uint64
 	haveOwn  bool
@@ -111,8 +127,32 @@ func (s *Sampler) SetOwnReader(read func() (uint64, error)) {
 	s.readOwn, s.haveOwn, s.ownKnown = read, false, false
 }
 
-// Run samples every interval until ctx ends.
+// EnableInput makes the sampler read how long the keyboard and mouse have
+// been idle (see Snapshot.Input), taking a first reading now. Call it before
+// Run, and only when that is used: on macOS and Linux each reading runs a
+// helper program.
+func (s *Sampler) EnableInput() {
+	s.mu.Lock()
+	s.readInput = readInputIdle
+	s.mu.Unlock()
+	s.sampleInput()
+}
+
+// Run samples every interval until ctx ends. Input, if enabled, is read on
+// a schedule of its own, so a slow helper program never holds back the CPU,
+// power and memory readings that admission and the memory guard rely on.
 func (s *Sampler) Run(ctx context.Context, interval time.Duration) {
+	s.mu.Lock()
+	input := s.readInput != nil
+	s.mu.Unlock()
+	if input {
+		go every(ctx, interval, s.sampleInput)
+	}
+	every(ctx, interval, s.sample)
+}
+
+// every calls f each interval until ctx ends.
+func every(ctx context.Context, interval time.Duration, f func()) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -120,9 +160,26 @@ func (s *Sampler) Run(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.sample()
+			f()
 		}
 	}
+}
+
+// sampleInput takes one keyboard and mouse reading. A failed one leaves
+// input unknown, which never pauses the agent.
+func (s *Sampler) sampleInput() {
+	s.mu.Lock()
+	read := s.readInput
+	s.mu.Unlock()
+	var input Input
+	if read != nil {
+		if d, err := read(); err == nil {
+			input = Input{Known: true, IdleFor: d}
+		}
+	}
+	s.mu.Lock()
+	s.input = input
+	s.mu.Unlock()
 }
 
 // Snapshot returns the latest measurement.
@@ -133,7 +190,7 @@ func (s *Sampler) Snapshot() Snapshot {
 	if s.ownKnown && s.busy >= 0 {
 		own = min(s.own, s.busy)
 	}
-	return Snapshot{CPUBusyPct: s.busy, OwnBusyPct: own, Power: s.power, Memory: s.mem}
+	return Snapshot{CPUBusyPct: s.busy, OwnBusyPct: own, Power: s.power, Memory: s.mem, Input: s.input}
 }
 
 // smooth blends a new reading into a running value so one spike doesn't
@@ -356,6 +413,80 @@ func readSysfsPower(root string) (Power, error) {
 		}
 	}
 	return p, nil
+}
+
+// parseIoregIdle reads HIDIdleTime, in nanoseconds since the last keyboard
+// or mouse input, from macOS `ioreg -c IOHIDSystem` output.
+func parseIoregIdle(out string) (time.Duration, error) {
+	const key = `"HIDIdleTime" = `
+	i := strings.Index(out, key)
+	if i < 0 {
+		return 0, errors.New("no HIDIdleTime in ioreg output")
+	}
+	rest := out[i+len(key):]
+	if j := strings.IndexAny(rest, " \r\n"); j >= 0 {
+		rest = rest[:j]
+	}
+	ns, err := strconv.ParseUint(rest, 10, 63)
+	if err != nil {
+		return 0, err
+	}
+	return time.Duration(ns), nil
+}
+
+// parseMutterIdle reads the reply of GNOME's IdleMonitor.GetIdletime as
+// printed by gdbus: "(uint64 15000,)", in milliseconds.
+func parseMutterIdle(out string) (time.Duration, error) {
+	s := strings.TrimSpace(out)
+	if !strings.HasPrefix(s, "(uint64 ") || !strings.HasSuffix(s, ",)") {
+		return 0, errors.New("unexpected IdleMonitor reply")
+	}
+	return parseMillis(s[len("(uint64 ") : len(s)-len(",)")])
+}
+
+// parseXprintidle reads xprintidle's output: milliseconds since X11 input.
+func parseXprintidle(out string) (time.Duration, error) {
+	return parseMillis(strings.TrimSpace(out))
+}
+
+// parseMillis reads a count of milliseconds that fits in a Duration.
+func parseMillis(s string) (time.Duration, error) {
+	ms, err := strconv.ParseUint(s, 10, 63)
+	if err != nil {
+		return 0, err
+	}
+	if ms > uint64(math.MaxInt64/int64(time.Millisecond)) {
+		return 0, errors.New("idle time out of range")
+	}
+	return time.Duration(ms) * time.Millisecond, nil
+}
+
+// inputSource is where Linux keyboard and mouse idle time can be read.
+type inputSource int
+
+const (
+	inputNone       inputSource = iota // headless, or no reliable source
+	inputMutter                        // GNOME's compositor, over D-Bus
+	inputXprintidle                    // an X11 session with xprintidle installed
+)
+
+// linuxInputSource picks how to read idle time from the session's
+// environment and the commands on PATH.
+func linuxInputSource(getenv func(string) string, onPath func(string) bool) inputSource {
+	wayland := getenv("WAYLAND_DISPLAY") != "" || getenv("XDG_SESSION_TYPE") == "wayland"
+	if !wayland && getenv("DISPLAY") == "" {
+		return inputNone // no graphical session: a server never pauses for input
+	}
+	// GNOME's compositor sees input to every app, Wayland or X11.
+	if strings.Contains(strings.ToUpper(getenv("XDG_CURRENT_DESKTOP")), "GNOME") && onPath("gdbus") {
+		return inputMutter
+	}
+	// Under Wayland an X11 tool sees only XWayland apps' input and would
+	// report the owner idle while they type elsewhere; unknown is better.
+	if !wayland && onPath("xprintidle") {
+		return inputXprintidle
+	}
+	return inputNone
 }
 
 // parsePmset reads the output of macOS `pmset -g batt`.
