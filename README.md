@@ -319,7 +319,7 @@ that set small and the agent's reach narrow.
 ## Build
 
 Requires Go 1.24 or newer and Tailscale signed in on every device. `go.mod`
-pins the `go1.27.4` toolchain, which an older Go downloads on its own
+pins the `go1.27.5` toolchain, which an older Go downloads on its own
 (`GOTOOLCHAIN=auto`, the default) unless it is already installed.
 
 ```powershell
