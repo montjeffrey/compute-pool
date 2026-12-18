@@ -63,6 +63,12 @@ func newAgentFlags(name string, stderr io.Writer) (*flag.FlagSet, *agentFlags) {
 	}
 }
 
+// idleAfter is how long keyboard and mouse must be idle before the agent
+// takes new jobs; 0 means the pause is off.
+func (f *agentFlags) idleAfter() time.Duration {
+	return time.Duration(max(0, *f.idleMinutes) * float64(time.Minute))
+}
+
 func cmdAgent(ctx context.Context, args []string, stderr io.Writer) error {
 	fs, f := newAgentFlags("agent", stderr)
 	if err := parseFlags(fs, args); err != nil {
@@ -103,7 +109,7 @@ func cmdAgent(ctx context.Context, args []string, stderr io.Writer) error {
 	} else {
 		logger.Printf("warning: can't tell this agent's jobs from other programs; the busy threshold counts both")
 	}
-	idleAfter := time.Duration(max(0, *f.idleMinutes) * float64(time.Minute))
+	idleAfter := f.idleAfter()
 	if idleAfter > 0 {
 		// Only then: on macOS and Linux each reading runs a helper program.
 		sampler.EnableInput()

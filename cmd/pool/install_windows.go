@@ -100,7 +100,9 @@ Stop-PoolAgents
 // installScript prefers an S4U task (runs at boot, before anyone logs in,
 // with no window), which needs an elevated shell, and otherwise falls back
 // to running at the user's logon. Both run as the current user, never SYSTEM,
-// and neither stores a password.
+// and neither stores a password. POOL_AT_LOGON=1 skips the S4U task: it runs
+// in session 0, which can't see the desktop's keyboard and mouse, so the
+// --idle-minutes pause needs the logon task, in the user's own session.
 //
 // Task Scheduler's restart-on-failure only covers a task that fails to
 // launch, not a program that later exits or is killed, so a trigger that
@@ -120,12 +122,16 @@ $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $action = New-ScheduledTaskAction -Execute $env:POOL_EXE -Argument $env:POOL_ARGS -WorkingDirectory $env:POOL_DIR
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DontStopOnIdleEnd -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
 $watchdog = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
-$mode = 'at startup'
-try {
-  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited
-  $triggers = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn -User $user), $watchdog)
-  Register-ScheduledTask -TaskName $env:POOL_TASK -Action $action -Trigger $triggers -Settings $settings -Principal $principal -Force | Out-Null
-} catch {
+$mode = ''
+if ($env:POOL_AT_LOGON -ne '1') {
+  try {
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited
+    $triggers = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn -User $user), $watchdog)
+    Register-ScheduledTask -TaskName $env:POOL_TASK -Action $action -Trigger $triggers -Settings $settings -Principal $principal -Force | Out-Null
+    $mode = 'at startup'
+  } catch {}
+}
+if (-not $mode) {
   $mode = 'at logon'
   $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
   $triggers = @((New-ScheduledTaskTrigger -AtLogOn -User $user), $watchdog)
@@ -201,7 +207,7 @@ func copyExecutable(src, dst string) error {
 }
 
 func cmdInstall(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs, _ := newAgentFlags("install", stderr)
+	fs, f := newAgentFlags("install", stderr)
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: pool install [agent flags]   (the same flags as pool agent)")
 		fs.PrintDefaults()
@@ -233,6 +239,9 @@ func cmdInstall(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	}
 
 	env["POOL_ARGS"] = taskCommandLine(args, p.log)
+	if f.idleAfter() > 0 {
+		env["POOL_AT_LOGON"] = "1"
+	}
 	out, err := runPowerShell(ctx, installScript, env)
 	if err != nil {
 		return fmt.Errorf("register startup task: %w", err)
@@ -251,6 +260,9 @@ func cmdInstall(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	fmt.Fprintf(stdout, "  program: %s\n  log:     %s\n", p.exe, p.log)
 	if state == "unverified" {
 		fmt.Fprintf(stdout, "The agent is running, but its flags can't be read from this shell; an elevated one can check them.\n")
+	}
+	if f.idleAfter() > 0 {
+		fmt.Fprintf(stdout, "It runs in your login session so it can see keyboard and mouse use (--idle-minutes); to lend before anyone logs in instead, install from an elevated shell with --idle-minutes 0.\n")
 	}
 	fmt.Fprintf(stdout, "It restarts within five minutes if it stops. Remove it with: pool uninstall\n")
 	return nil

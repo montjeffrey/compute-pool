@@ -15,11 +15,13 @@ import (
 const commandTimeout = 2 * time.Second
 
 // commandOutput runs the helper program at path and returns its standard
-// output.
+// output. Callers pass only a path from systemCommand or a fixed absolute
+// path, and constant arguments; nothing a job or a remote caller sends
+// reaches either.
 func commandOutput(path string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, args...).Output()
+	out, err := exec.CommandContext(ctx, path, args...).Output() // #nosec G204 -- see above
 	return string(out), err
 }
 

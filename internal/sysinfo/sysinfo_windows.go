@@ -39,6 +39,9 @@ type lastInputInfo struct {
 // rather than a device that looks idle forever.
 func readInputIdle() (time.Duration, error) {
 	var session uint32
+	// A process id is a DWORD, never negative, so it fits a uintptr; the
+	// pointer is to a local the call fills in before it returns.
+	// #nosec G115 G103 -- see above
 	if r, _, err := procProcessIdToSessionId.Call(uintptr(syscall.Getpid()), uintptr(unsafe.Pointer(&session))); r == 0 {
 		return 0, err
 	}
@@ -46,13 +49,15 @@ func readInputIdle() (time.Duration, error) {
 		return 0, errUnsupported
 	}
 	li := lastInputInfo{Size: uint32(unsafe.Sizeof(lastInputInfo{}))}
+	// #nosec G103 -- a pointer to a local the call fills in before it returns
 	if r, _, err := procGetLastInputInfo.Call(uintptr(unsafe.Pointer(&li))); r == 0 {
 		return 0, err
 	}
 	now, _, _ := procGetTickCount.Call()
 	// Both are 32-bit millisecond ticks; unsigned subtraction stays right
-	// when the counter wraps (every 49.7 days).
-	return time.Duration(uint32(now)-li.Time) * time.Millisecond, nil
+	// when the counter wraps (every 49.7 days). GetTickCount returns a DWORD,
+	// so keeping the low 32 bits of now loses nothing.
+	return time.Duration(uint32(now)-li.Time) * time.Millisecond, nil // #nosec G115 -- see above
 }
 
 // jobBasicAccounting mirrors JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.

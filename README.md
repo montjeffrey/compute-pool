@@ -216,7 +216,7 @@ see it, and from CPU load everywhere:
 
 | Platform | Keyboard and mouse input is read |
 |---|---|
-| Windows | when the agent runs in your own login session, as `pool install`'s startup task does; not over SSH or as a service (session 0) |
+| Windows | when the agent runs in your own login session, as `pool install` sets it up whenever `--idle-minutes` is above 0; not over SSH or as a service (session 0) |
 | macOS | always, from the system's input counter (`ioreg`), whichever session the agent runs in |
 | Linux, GNOME | from the compositor over D-Bus (`gdbus`), on Wayland or X11, when the agent starts with your desktop session's environment (from a terminal there, or a systemd user service that starts after you log in) |
 | Linux, other X11 desktops | with [`xprintidle`](https://github.com/g0hl1n/xprintidle) installed in `/usr/bin` or `/bin` |
@@ -289,9 +289,12 @@ that set small and the agent's reach narrow.
    `pool install`) and can read that user's files, credentials and
    environment. Identity is per device, so don't run an agent, or name a device
    in `--allow`, where people you don't trust are logged on: their processes
-   count as that device. On Windows, run `pool install` from an **elevated**
-   shell logged on as the account the agent should run as, so the agent runs
-   at startup, outside your desktop session, from that account's own folder.
+   count as that device. On Windows, `pool install` runs the agent at logon, in
+   your desktop session, while the keyboard and mouse pause is on (the
+   default), so jobs run there too. To keep it out of your desktop session, run
+   `pool install --idle-minutes 0` from an **elevated** shell logged on as the
+   account the agent should run as: the agent then runs at startup, from that
+   account's own folder, and does not pause while you use the device.
 4. **Replace your tailnet's default allow-all policy.** A new tailnet lets every
    device reach every port. This ACL rule, also in the [hardening
    checklist](SECURITY.md#hardening-checklist), limits port 7470 to your own
@@ -368,8 +371,11 @@ New-NetFirewallRule -DisplayName "compute-pool agent" -Direction Inbound -Action
 registers a Task Scheduler task, **"compute-pool agent"**, that runs it as you,
 never as SYSTEM, and stores no password:
 
-- From an elevated shell it runs **at startup**, before anyone logs in, with no window.
-  Otherwise it runs **at logon** (a console window flashes once and hides).
+- It runs **at logon**, in your desktop session (a console window flashes once
+  and hides), whenever the keyboard and mouse pause is on (`--idle-minutes`,
+  default 5): a task that starts at boot runs where it can't see your input.
+- From an elevated shell with `--idle-minutes 0` it runs **at startup**, before
+  anyone logs in, with no window. Without elevation it runs at logon.
 - A watchdog trigger relaunches the agent within five minutes if it dies.
   Task Scheduler's own restart-on-failure only covers launch failures.
 - It keeps running on battery; the agent's own policy decides whether to lend CPU.
